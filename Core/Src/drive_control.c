@@ -17,7 +17,6 @@ extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim3;
 
 #define PWM_PERIOD 3999  // TIM1が上向きに数えるときの上限。
-#define POLE_PAIRS 7     // ローター上のN極・S極の組の数。
 #define CURRENT_SHUNT_OHMS 0.001    //電流計測に用いる抵抗値
 #define CURRENT_OPAMP_GAIN 16.0            //cudemxで設定した値
 #define MAX_PHASE_CURRENT_A 40.0f         
@@ -37,17 +36,39 @@ extern TIM_HandleTypeDef htim3;
 
 #define ANGLE_KP_RPM_PER_RAD   250.00f  // 角度誤差1 radあたりの速度指令 [rpm]
 #define ANGLE_SPEED_LIMIT_RPM  100.0f  // 角度制御で要求できる速度
-
-
 typedef enum {
     DRIVE_BOARD_V2,
     DRIVE_BOARD_V3
 } DriveBoardMode;
 
+/* 制御方式 */
+typedef enum {
+    CONTROL_VOLTAGE = 0,
+    CONTROL_CURRENT_PI = 1,
+    CONTROL_ANGLE = 2
+} DriveControlMode;
+
+/* CAN指令を待つか、コードで指定した目標で単体試験するか */
+typedef enum {
+    DRIVE_COMMAND_CAN,
+    DRIVE_COMMAND_LOCAL
+} DriveCommandSource;
+
+/*使用するモーターの型番*/
+typedef enum {
+    KV140_N5065 = 7,
+    KV320_4144 = 11
+} Motor_type;
+
 /* 実際に接続する基板に合わせて選ぶ */
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
-
-
+/* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
+static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
+static const DriveControlMode local_control_mode = CONTROL_VOLTAGE;
+static const float local_speed_target_rpm = 200.0f;
+static const float local_angle_target_deg = 10.0f;
+static volatile DriveControlMode control_motor_mode = CONTROL_VOLTAGE;
+static const Motor_type POLE_PAIRS = KV320_4144;   // ローター上のN極・S極の組の数。
 
 volatile float motor_speed;
 float motor_p;
@@ -80,26 +101,6 @@ static inline float fast_sin(float x) { return sinf(x); }
 static inline float fast_cos(float x) { return cosf(x); }
 
 volatile int pid_mode = 0;             //0ならlocate_pid 1ならspeed_pid
-
-/* 制御方式 */
-typedef enum {
-    CONTROL_VOLTAGE = 0,
-    CONTROL_CURRENT_PI = 1,
-    CONTROL_ANGLE = 2
-} DriveControlMode;
-
-/* CAN指令を待つか、コードで指定した目標で単体試験するか */
-typedef enum {
-    DRIVE_COMMAND_CAN,
-    DRIVE_COMMAND_LOCAL
-} DriveCommandSource;
-
-/* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
-static const DriveCommandSource drive_command_source = DRIVE_COMMAND_CAN;
-static const DriveControlMode local_control_mode = CONTROL_ANGLE;
-static const float local_speed_target_rpm = 200.0f;
-static const float local_angle_target_deg = 10.0f;
-static volatile DriveControlMode control_motor_mode = CONTROL_ANGLE;
 
 volatile uint32_t rx_ok_count = 0;
 
@@ -584,9 +585,16 @@ static void initialize_motor_variables(void)
      */
     /* 現在のN5065用速度PID設定。 */
     if(control_motor_mode == CONTROL_VOLTAGE){
-      motor_p=35;
-      motor_i=1.8;
-      motor_d=1.4;
+      if (POLE_PAIRS == KV140_N5065) {
+        motor_p=35;
+        motor_i=1.8;
+        motor_d=1.4;
+      }
+      if (POLE_PAIRS == KV320_4144) {
+        motor_p=5;
+        motor_i=0.5;
+        motor_d=0.1;
+      }
     }
   }
   if (pid_mode == 1) {
@@ -615,16 +623,32 @@ static void initialize_motor_variables(void)
   motor_current_p_low_pass_different_sum = 0.0;
   motor_current_p_last_difference = 0.0;
   if (control_motor_mode == CONTROL_CURRENT_PI) {
-    motor_current_d_pgain = 0.020f;
-    motor_current_d_igain = 0.10f;
-    motor_current_p_pgain = 0.015f;
-    motor_current_p_igain = 2.5f;
+    if (POLE_PAIRS == KV140_N5065) {
+        motor_current_d_pgain = 0.020f;
+        motor_current_d_igain = 0.10f;
+        motor_current_p_pgain = 0.015f;
+        motor_current_p_igain = 2.5f;
+      }
+      if (POLE_PAIRS == KV320_4144) {
+        motor_current_d_pgain = 0.020f;
+        motor_current_d_igain = 0.10f;
+        motor_current_p_pgain = 0.015f;
+        motor_current_p_igain = 2.5f;
+      }
   }
   if (control_motor_mode == CONTROL_ANGLE) {
-    motor_current_d_pgain = 0.020f;
-    motor_current_d_igain = 0.10f;
-    motor_current_p_pgain = 0.03f;
-    motor_current_p_igain = 4.0f;
+    if (POLE_PAIRS == KV140_N5065) {
+        motor_current_d_pgain = 0.020f;
+        motor_current_d_igain = 0.10f;
+        motor_current_p_pgain = 0.03f;
+        motor_current_p_igain = 4.0f;
+      }
+      if (POLE_PAIRS == KV320_4144) {
+        motor_current_d_pgain = 0.020f;
+        motor_current_d_igain = 0.10f;
+        motor_current_p_pgain = 0.03f;
+        motor_current_p_igain = 4.0f;
+      }
   }
   cutoff = 8;
 }
