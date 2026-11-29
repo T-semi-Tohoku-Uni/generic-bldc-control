@@ -16,13 +16,13 @@ extern TIM_HandleTypeDef htim1;
 extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim3;
 
-#define PWM_PERIOD 3999  // TIM1が上向きに数えるときの上限。
-#define CURRENT_SHUNT_OHMS 0.001    //電流計測に用いる抵抗値
-#define CURRENT_OPAMP_GAIN 16.0            //cudemxで設定した値
+#define PWM_PERIOD 3999           // TIM1が上向きに数えるときの上限。
+#define CURRENT_SHUNT_OHMS 0.001  //電流計測に用いる抵抗値
+#define CURRENT_OPAMP_GAIN 16.0   //cudemxで設定した値
 #define MAX_PHASE_CURRENT_A 40.0f         
-#define ADC_REFERENCE_V 3.3               //マイコンの駆動電圧
-#define ENCODER_FAULT_THRESHOLD 30    // スコアがここまで貯まったら停止
-#define ENCODER_FAULT_SCORE_MAX 30    // スコアの上限
+#define ADC_REFERENCE_V 3.3       //マイコンの駆動電圧
+#define ENCODER_FAULT_THRESHOLD 30// スコアがここまで貯まったら停止
+#define ENCODER_FAULT_SCORE_MAX 30// スコアの上限
 #define DRIVE_CAN_TIMEOUT_MS 300U
 
 /* 各基板のシャント信号の伝達率。電流計測と過電流判定の換算に */
@@ -30,12 +30,14 @@ extern TIM_HandleTypeDef htim3;
 #define V3_CURRENT_SENSE_RATIO 0.94f
 
 /* 速度PI制御パラメーター */
-#define SPEED_PI_KP          0.025f  // A/rpm
-#define SPEED_PI_KI          0.120f  // A/(rpm・s)
-#define IQ_LIMIT_A  40.0f    // Iq指令上限 [A]
+#define SPEED_PI_KP 0.025f         // A/rpm
+#define SPEED_PI_KI 0.120f         // A/(rpm・s)
+#define IQ_LIMIT_A  40.0f          // Iq指令上限 [A]
+#define MOTOR_4114_VOLTAGE_LIMIT  0.055f  // 4114の正規化電圧指令上限
+#define MOTOR_4114_ANGLE_KP       200.0f  // 4114の角度誤差1 radあたりの速度指令 [rpm]
 
-#define ANGLE_KP_RPM_PER_RAD   250.00f  // 角度誤差1 radあたりの速度指令 [rpm]
-#define ANGLE_SPEED_LIMIT_RPM  100.0f  // 角度制御で要求できる速度
+#define ANGLE_KP_RPM_PER_RAD   250.00f    // 角度誤差1 radあたりの速度指令 [rpm]
+#define ANGLE_SPEED_LIMIT_RPM  100.0f     // 角度制御で要求できる速度
 typedef enum {
     DRIVE_BOARD_V2,
     DRIVE_BOARD_V3
@@ -64,7 +66,7 @@ typedef enum {
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
 static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
-static const DriveControlMode local_control_mode = CONTROL_VOLTAGE;
+static const DriveControlMode local_control_mode = CONTROL_ANGLE;
 static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
 static volatile DriveControlMode control_motor_mode = CONTROL_VOLTAGE;
@@ -397,13 +399,15 @@ static void update_openloop(float voltage)
           }
 
           // 角度差が大きいときは速く、目標に近づくにつれて遅くする。
-          const float rpm_request = ANGLE_KP_RPM_PER_RAD * error_rad;
+          const float angle_kp = POLE_PAIRS == KV320_4144 ? MOTOR_4114_ANGLE_KP : ANGLE_KP_RPM_PER_RAD;
+          const float rpm_request = angle_kp * error_rad;
           const float target_rpm = fmaxf( -ANGLE_SPEED_LIMIT_RPM, fminf(ANGLE_SPEED_LIMIT_RPM, rpm_request)); // rpmの絶対値がANGLE_SPEED_LIMIT_RPMになるようにする その範囲内ならrpm_request
 
           motor_current_p_target = speed_pi_to_iq(target_rpm, IQ_LIMIT_A);
         }
 
-        const float voltage_limit = 0.10f; 
+        /* 電圧指令上限 */
+        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT : 0.10f;
 
         measure_current();
         if (overcurrent_fault) {
@@ -489,8 +493,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
             motor_now_speed_target = 0.0f;
             /* DRIVE_CAN_STOP stays latched until reset, which reinitializes the PID. */
         }
-        if (timed_out || state == DRIVE_CAN_WAIT ||
-            state == DRIVE_CAN_STOP || state == DRIVE_CAN_CONFIG) {
+        if (timed_out || state == DRIVE_CAN_WAIT || state == DRIVE_CAN_STOP || state == DRIVE_CAN_CONFIG) {
             return;
         }
 
@@ -565,6 +568,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
         // locate_pidとspeed_pidの出力は-16384〜16384なので-0.3〜0.3にスケール変換
         float voltage = voltage_out / 16384.0f * 0.3f;
+        if (POLE_PAIRS == KV320_4144) {
+            voltage = fmaxf(-MOTOR_4114_VOLTAGE_LIMIT, fminf(MOTOR_4114_VOLTAGE_LIMIT, voltage));
+        }
 
         update_openloop(voltage);
 
@@ -591,9 +597,9 @@ static void initialize_motor_variables(void)
         motor_d=1.4;
       }
       if (POLE_PAIRS == KV320_4144) {
-        motor_p=5;
-        motor_i=0.5;
-        motor_d=0.1;
+        motor_p = 14.0f;
+        motor_i = 22.0f;
+        motor_d = 0.0f;
       }
     }
   }
@@ -622,33 +628,22 @@ static void initialize_motor_variables(void)
   motor_current_p_different_sum = 0.0;
   motor_current_p_low_pass_different_sum = 0.0;
   motor_current_p_last_difference = 0.0;
-  if (control_motor_mode == CONTROL_CURRENT_PI) {
-    if (POLE_PAIRS == KV140_N5065) {
-        motor_current_d_pgain = 0.020f;
-        motor_current_d_igain = 0.10f;
-        motor_current_p_pgain = 0.015f;
-        motor_current_p_igain = 2.5f;
-      }
-      if (POLE_PAIRS == KV320_4144) {
-        motor_current_d_pgain = 0.020f;
-        motor_current_d_igain = 0.10f;
-        motor_current_p_pgain = 0.015f;
-        motor_current_p_igain = 2.5f;
-      }
-  }
-  if (control_motor_mode == CONTROL_ANGLE) {
-    if (POLE_PAIRS == KV140_N5065) {
-        motor_current_d_pgain = 0.020f;
-        motor_current_d_igain = 0.10f;
-        motor_current_p_pgain = 0.03f;
-        motor_current_p_igain = 4.0f;
-      }
-      if (POLE_PAIRS == KV320_4144) {
-        motor_current_d_pgain = 0.020f;
-        motor_current_d_igain = 0.10f;
-        motor_current_p_pgain = 0.03f;
-        motor_current_p_igain = 4.0f;
-      }
+  if (POLE_PAIRS == KV320_4144 && (control_motor_mode == CONTROL_CURRENT_PI || control_motor_mode == CONTROL_ANGLE)) {
+    /* 角度制御の内側でも、4114の電流PIと同じゲインを使う。 */
+    motor_current_d_pgain = 0.006f;
+    motor_current_d_igain = 0.22f;
+    motor_current_p_pgain = 0.006f;
+    motor_current_p_igain = 1.5f;
+  } else if (POLE_PAIRS == KV140_N5065 && control_motor_mode == CONTROL_CURRENT_PI) {
+    motor_current_d_pgain = 0.020f;
+    motor_current_d_igain = 0.10f;
+    motor_current_p_pgain = 0.015f;
+    motor_current_p_igain = 2.5f;
+  } else if (POLE_PAIRS == KV140_N5065 && control_motor_mode == CONTROL_ANGLE) {
+    motor_current_d_pgain = 0.020f;
+    motor_current_d_igain = 0.10f;
+    motor_current_p_pgain = 0.03f;
+    motor_current_p_igain = 4.0f;
   }
   cutoff = 8;
 }
