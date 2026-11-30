@@ -6,6 +6,18 @@
 extern I2C_HandleTypeDef hi2c3;
 extern SPI_HandleTypeDef hspi1;
 
+typedef enum {
+    AS5047P_4_WIRE = 0,  // JP1開放。STM32のPB5からMOSIを送信する。
+    AS5047P_3_WIRE = 1   // JP1短絡。エンコーダーのMOSIはHigh固定。
+} As5047pWiring;
+
+/* 起動時にこの値を読む。切り替えは再起動時のみ。デバッグ中はmain()停止中に設定できる。 */
+static volatile As5047pWiring as5047p_wiring = AS5047P_4_WIRE;
+
+#define AS5047P_READ_ANGLE 0xFFFFU
+#define AS5047P_READ_NOP   0xC000U
+static uint16_t as5047p_reply_clock_command = AS5047P_READ_NOP;
+
 #define CALIB_FLASH_ADDR 0x0801F800u
 #define CALIB_MAGIC 0xCA11B0A1u
 #define STSPIN_I2C_ADDR (0x47 << 1)   // I2Cのスレーブアドレスには7bitアドレスと8bitアドレスがあり、アドレスの後ろに読み込みか書き込みかを示す1bit（R/Wビット）がくっついて送信される。
@@ -145,14 +157,34 @@ static bool as5047p_startup_read(uint16_t command, uint16_t *frame)
     uint16_t previous_response = 0U; // 前の命令への応答を一時的に受け取る変数
 
     // 1回目はコマンドを送り、2回目でその応答を受け取る。
-    if (spi_transfer_16(command, &previous_response, 2U) != HAL_OK || spi_transfer_16(0xC000U, frame, 2U) != HAL_OK) {
+    if (spi_transfer_16(command, &previous_response, 2U) != HAL_OK || spi_transfer_16(as5047p_reply_clock_command, frame, 2U) != HAL_OK) {
         return false;
     }
 
     return !as5047p_parity_bad(*frame); 
 }
 
-bool as5047p_startup_check(void)
+static bool as5047p_check_3_wire(void)
+{
+    unsigned int consecutive_ok = 0U;
+    for (unsigned int attempt = 0U; attempt < 8U; ++attempt) {
+        uint16_t frame = 0U;
+        if (as5047p_startup_read(AS5047P_READ_ANGLE, &frame) && (frame & 0x4000U) == 0U) {
+            if (++consecutive_ok == 3U) {
+                printf("ENC START: 3-wire angle OK (register diagnostics unavailable)\r\n");
+                return true;
+            }
+        } else {
+            consecutive_ok = 0U;
+            printf("ENC START: 3-wire try=%u angle=0x%04X\r\n",
+                   attempt + 1U, (unsigned int)frame);
+        }
+        HAL_Delay(1U);
+    }
+    return false;
+}
+
+static bool as5047p_check_4_wire(void)
 {
     unsigned int consecutive_ok = 0U;  // 正常な読み取りが何回連続したかを数える
     bool errfl_read = false;           //  この起動チェック中に ERRFL を読んだかを覚える    
@@ -200,14 +232,43 @@ bool as5047p_startup_check(void)
     return false;
 }
 
+bool as5047p_startup_check(void)
+{
+    const As5047pWiring wiring = as5047p_wiring;
+    if (wiring != AS5047P_4_WIRE && wiring != AS5047P_3_WIRE) {
+        printf("ENC START: invalid wiring mode\r\n");
+        return false;
+    }
+
+    /* CubeMXはPB5をプルダウン入力で初期化する。JP1を確認してから出力に切り替える。 */
+    const bool three_wire = wiring == AS5047P_3_WIRE;
+    const bool mosi_held_high = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_5) == GPIO_PIN_SET;
+    if (three_wire != mosi_held_high) {
+        printf(three_wire ? "ENC START: 3-wire MOSI is not held high\r\n" :
+                            "ENC START: 4-wire MOSI held high; check JP1\r\n");
+        return false;
+    }
+
+    GPIO_InitTypeDef mosi = {0};
+    mosi.Pin = GPIO_PIN_5;
+    mosi.Mode = three_wire ? GPIO_MODE_INPUT : GPIO_MODE_AF_PP;
+    mosi.Pull = GPIO_NOPULL;
+    mosi.Speed = GPIO_SPEED_FREQ_LOW;
+    mosi.Alternate = GPIO_AF5_SPI1;
+    HAL_GPIO_Init(GPIOB, &mosi);
+
+    as5047p_reply_clock_command = three_wire ? AS5047P_READ_ANGLE : AS5047P_READ_NOP;
+    return three_wire ? as5047p_check_3_wire() : as5047p_check_4_wire();
+}
+
 uint16_t as5047p_read_angle_checked(uint8_t *fault_out)
 {
     uint16_t request_rx = 0U;
     uint16_t frame = 0U;
     // 角度を要求し、次の16bitフレームで角度の応答を受け取る。
-    HAL_StatusTypeDef request = spi_transfer_16(0xFFFFU, &request_rx, HAL_MAX_DELAY);
+    HAL_StatusTypeDef request = spi_transfer_16(AS5047P_READ_ANGLE, &request_rx, HAL_MAX_DELAY);
     uint32_t spi_error = request == HAL_OK ? 0U : HAL_SPI_GetError(&hspi1);
-    HAL_StatusTypeDef response = spi_transfer_16(0xC000U, &frame, HAL_MAX_DELAY);
+    HAL_StatusTypeDef response = spi_transfer_16(as5047p_reply_clock_command, &frame, HAL_MAX_DELAY);
     if (response != HAL_OK) {
         spi_error |= HAL_SPI_GetError(&hspi1);
     }
@@ -248,6 +309,11 @@ void as5047p_report_stopped_fault(void)
            (unsigned long)encoder_diag.parity_count, (unsigned long)encoder_diag.ef_count);
 
     if (encoder_diag.ef_count == 0U) return;
+
+    if (as5047p_reply_clock_command == AS5047P_READ_ANGLE) {
+        printf("ENC ERRFL unavailable in 3-wire mode\r\n");
+        return;
+    }
 
     // 停止後に一度だけ読んで記録する。ERRFLは読み出しでクリアされる。
     uint16_t ignored = 0U;
