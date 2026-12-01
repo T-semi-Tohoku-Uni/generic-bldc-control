@@ -33,7 +33,7 @@ extern TIM_HandleTypeDef htim3;
 #define SPEED_PI_KP 0.025f         // A/rpm
 #define SPEED_PI_KI 0.120f         // A/(rpm・s)
 #define IQ_LIMIT_A  40.0f          // Iq指令上限 [A]
-#define MOTOR_4114_VOLTAGE_LIMIT  0.055f  // 4114の正規化電圧指令上限
+#define MOTOR_4114_VOLTAGE_LIMIT  0.165f  // 4114の正規化電圧指令上限
 #define MOTOR_4114_ANGLE_KP       200.0f  // 4114の角度誤差1 radあたりの速度指令 [rpm]
 
 #define ANGLE_KP_RPM_PER_RAD   250.00f    // 角度誤差1 radあたりの速度指令 [rpm]
@@ -66,10 +66,10 @@ typedef enum {
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
 static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
-static const DriveControlMode local_control_mode = CONTROL_ANGLE;
+static const DriveControlMode local_control_mode = CONTROL_CURRENT_PI;
 static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
-static volatile DriveControlMode control_motor_mode = CONTROL_VOLTAGE;
+static volatile DriveControlMode control_motor_mode = CONTROL_CURRENT_PI;
 static const Motor_type POLE_PAIRS = KV320_4144;   // ローター上のN極・S極の組の数。
 
 volatile float motor_speed;
@@ -124,8 +124,8 @@ uint8_t drive_begin_can_id_change(void)
 {
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
-    const uint8_t allowed = drive_command_source == DRIVE_COMMAND_CAN &&
-                            drive_state == DRIVE_CAN_WAIT;
+    /* もし条件を満たしているのならCANID保存モードに */
+    const uint8_t allowed = drive_command_source == DRIVE_COMMAND_CAN && drive_state == DRIVE_CAN_WAIT;
     if (allowed) {
         drive_state = DRIVE_CAN_CONFIG;
     }
@@ -407,7 +407,7 @@ static void update_openloop(float voltage)
         }
 
         /* 電圧指令上限 */
-        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT : 0.10f;
+        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT  : 0.10f;
 
         measure_current();
         if (overcurrent_fault) {

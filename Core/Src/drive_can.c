@@ -43,30 +43,32 @@ static uint32_t load_can_id(void)
 
 static HAL_StatusTypeDef save_can_id(uint32_t id)
 {
+    /* 64ビットの record の上半分に目印、下半分にCAN IDを挿入 */
     const uint64_t record = ((uint64_t)DRIVE_CAN_ID_MAGIC << 32) | id;
+
+    /* erase は、HALに渡す消去の設定。{0}で各項目をゼロに初期化してから、必要な値を挿入 */
     FLASH_EraseInitTypeDef erase = {0};
     uint32_t page_error;
 
-    erase.TypeErase = FLASH_TYPEERASE_PAGES;
-    erase.Banks = FLASH_BANK_1;
-    erase.Page = (DRIVE_CAN_ID_FLASH - FLASH_BASE) / FLASH_PAGE_SIZE;
-    erase.NbPages = 1u;
+    erase.TypeErase = FLASH_TYPEERASE_PAGES;                          // ページ単位で消去する
+    erase.Banks = FLASH_BANK_1;                                       // Flashのバンク1を指定
+    erase.Page = (DRIVE_CAN_ID_FLASH - FLASH_BASE) / FLASH_PAGE_SIZE; // 保存先アドレスをページ番号に変換
+    erase.NbPages = 1u;                                               // 指定したページから1ページだけ消去
 
-    HAL_StatusTypeDef status = HAL_FLASH_Unlock();
+    HAL_StatusTypeDef status = HAL_FLASH_Unlock();  // HAL_FLASH_Unlock() はFlashの消去・書き込みをできる状態にするHAL関数
     if (status != HAL_OK) {
         return status;
     }
 
+    /* HAL_FLASHEx_Erase() はFlashを消す関数、HAL_FLASH_Program()はFlashに書く関数、page_errorは消去に失敗したページ番号を受け取る変数 */
     status = HAL_FLASHEx_Erase(&erase, &page_error);
     if (status == HAL_OK) {
-        status = HAL_FLASH_Program(
-            FLASH_TYPEPROGRAM_DOUBLEWORD, DRIVE_CAN_ID_FLASH, record);
+        status = HAL_FLASH_Program( FLASH_TYPEPROGRAM_DOUBLEWORD, DRIVE_CAN_ID_FLASH, record);
     }
 
-    HAL_FLASH_Lock();
+    HAL_FLASH_Lock();  // HAL_FLASH_Lock() で再び消去・書き込みをロック
 
-    if (status == HAL_OK &&
-        *(const volatile uint64_t *)DRIVE_CAN_ID_FLASH != record) {
+    if (status == HAL_OK && *(const volatile uint64_t *)DRIVE_CAN_ID_FLASH != record) {
         return HAL_ERROR;
     }
     return status;
@@ -100,6 +102,7 @@ void drive_can_button_task(void)
 
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
+    /* 未処理のボタン押下があるかを確認し、あれば1回分だけ取り出す処理 */
     const uint8_t pressed = pending_presses != 0u;
     if (pressed) {
         pending_presses--;
@@ -110,8 +113,7 @@ void drive_can_button_task(void)
         return;
     }
 
-    const uint32_t next = (drive_can_id == DRIVE_CAN_ID_LAST)
-                        ? DRIVE_CAN_ID_FIRST : drive_can_id + 1u;
+    const uint32_t next = (drive_can_id == DRIVE_CAN_ID_LAST) ? DRIVE_CAN_ID_FIRST : drive_can_id + 1u;
 
     const HAL_StatusTypeDef status = save_can_id(next);
     if (status == HAL_OK) {
