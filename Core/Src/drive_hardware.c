@@ -12,7 +12,7 @@ typedef enum {
 } As5047pWiring;
 
 /* 起動時にこの値を読む。切り替えは再起動時のみ。デバッグ中はmain()停止中に設定できる。 */
-static volatile As5047pWiring as5047p_wiring = AS5047P_4_WIRE;
+static volatile As5047pWiring as5047p_wiring = AS5047P_3_WIRE;
 
 #define AS5047P_READ_ANGLE 0xFFFFU
 #define AS5047P_READ_NOP   0xC000U

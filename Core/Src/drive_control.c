@@ -65,12 +65,12 @@ typedef enum {
 /* 実際に接続する基板に合わせて選ぶ */
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
-static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
+static const DriveCommandSource drive_command_source = DRIVE_COMMAND_CAN;
 static const DriveControlMode local_control_mode = CONTROL_CURRENT_PI;
 static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
 static volatile DriveControlMode control_motor_mode = CONTROL_CURRENT_PI;
-static const Motor_type POLE_PAIRS = KV320_4144;   // ローター上のN極・S極の組の数。
+static const Motor_type POLE_PAIRS = KV140_N5065;   // ローター上のN極・S極の組の数。
 
 volatile float motor_speed;
 float motor_p;
@@ -407,7 +407,7 @@ static void update_openloop(float voltage)
         }
 
         /* 電圧指令上限 */
-        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT  : 0.10f;
+        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT  : 0.30f;
 
         measure_current();
         if (overcurrent_fault) {
