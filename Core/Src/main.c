@@ -109,7 +109,6 @@ int _write(int file, char *ptr, int len)
   */
 int main(void)
 {
-
   /* USER CODE BEGIN 1 */
   // HAL_Init() はSTM32のHALを初期化
   // SystemClock_Config()はCPUや各周辺回路に供給するクロックを設定
@@ -152,9 +151,62 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-  if (HAL_TIM_PWM_Start(&htim17, TIM_CHANNEL_1) == HAL_OK) {
-    HAL_Delay(500);
+  // if (HAL_TIM_PWM_Start(&htim17, TIM_CHANNEL_1) == HAL_OK) {
+  //   HAL_Delay(500);
+  //   HAL_TIM_PWM_Stop(&htim17, TIM_CHANNEL_1);
+  // }
+
+  enum {
+    REST = 0,
+    NOTE_C6 = 1047,  // ド
+    NOTE_D6 = 1175,  // レ
+    NOTE_E6 = 1319,  // ミ
+    NOTE_F6 = 1397,  // ファ
+    NOTE_G6 = 1568,  // ソ
+    NOTE_A6 = 1760   // ラ
+  };
+
+  // 16分音符1個分を 170 msに設定
+  const uint32_t sixteenth_note_ms = 120U;
+
+  // 1組は周波数 [Hz]、16分音符の個数
+  static const struct {
+    uint16_t frequency_hz; // 音程 NOTE_C6なら1047 Hzです。
+    uint8_t length;        // 16分音符の個数 1なら170 ms,10なら1700 ms
+  } startup_melody[] = {   // その組を再生順に並べた配列
+    {NOTE_C6, 1}, {NOTE_E6, 1},
+    {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 10},
+    {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 1},
+    {NOTE_A6, 1}, {NOTE_G6, 1}, {NOTE_F6, 4},
+  };
+
+  /* sizeof(startup_melody)`は配列全体のバイト数、sizeof(startup_melody[0])は音符1個分のバイト */
+  for (uint32_t i = 0U; i < sizeof(startup_melody) / sizeof(startup_melody[0]); i++) {
+    const uint32_t frequency_hz = startup_melody[i].frequency_hz;
+    const uint32_t duration_ms = sixteenth_note_ms * startup_melody[i].length;
+
+    if (frequency_hz == REST) {
+      HAL_Delay(duration_ms);  // 16音符1個分の時間 
+      continue;
+    }
+
+    // TIM17のカウント周波数は1 MHz。音程に合わせてPWM周期を変える。
+    const uint32_t period_counts = (1000000U + frequency_hz / 2U) / frequency_hz;
+
+    __HAL_TIM_SET_AUTORELOAD(&htim17, period_counts - 1U);
+    __HAL_TIM_SET_COMPARE(&htim17, TIM_CHANNEL_1, period_counts / 2U);
+
+    // 新しい設定を反映してからPWMを開始する。
+    htim17.Instance->EGR = TIM_EGR_UG;
+    __HAL_TIM_CLEAR_FLAG(&htim17, TIM_FLAG_UPDATE);
+
+    if (HAL_TIM_PWM_Start(&htim17, TIM_CHANNEL_1) != HAL_OK) {
+      break;
+    }
+
+    HAL_Delay(duration_ms - 20U);
     HAL_TIM_PWM_Stop(&htim17, TIM_CHANNEL_1);
+    HAL_Delay(20U);
   }
 
   drive_init();
