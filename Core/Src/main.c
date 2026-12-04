@@ -178,7 +178,7 @@ int main(void)
     {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 10},
     {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 1}, {NOTE_G6, 1},
     {NOTE_A6, 1}, {NOTE_G6, 1}, {NOTE_F6, 4},
-  };
+  };  
 
   /* sizeof(startup_melody)`は配列全体のバイト数、sizeof(startup_melody[0])は音符1個分のバイト */
   for (uint32_t i = 0U; i < sizeof(startup_melody) / sizeof(startup_melody[0]); i++) {
@@ -190,11 +190,11 @@ int main(void)
       continue;
     }
 
-    // TIM17のカウント周波数は1 MHz。音程に合わせてPWM周期を変える。
+    // TIM17は 1 MHz でカウントするので、1カウントは1 µs。例えば、frequency_hz=1047なら、1秒間に1047周期を作りたいので、1,000,000÷1047≈955.1カウントが必要 最も近い整数に丸めるためこのような式になっている
     const uint32_t period_counts = (1000000U + frequency_hz / 2U) / frequency_hz;
 
-    __HAL_TIM_SET_AUTORELOAD(&htim17, period_counts - 1U);
-    __HAL_TIM_SET_COMPARE(&htim17, TIM_CHANNEL_1, period_counts / 2U);
+    __HAL_TIM_SET_AUTORELOAD(&htim17, period_counts - 1U);              // タイマーがどこまで数えるかを決める ARR に 954 を設定 カウンターは 0から954まで数えて0に戻るので、1周期は合計 955カウント 0も1カウント分あるため、設定値に-1U が付く
+    __HAL_TIM_SET_COMPARE(&htim17, TIM_CHANNEL_1, period_counts / 2U);  // TIM17のチャンネル1の比較値 CCR1 に 955 / 2 = 477 を設定します。今の PWMモード1・極性High では、カウンターが 477 より小さい間はHigh
 
     // 新しい設定を反映してからPWMを開始する。
     htim17.Instance->EGR = TIM_EGR_UG;
@@ -204,9 +204,9 @@ int main(void)
       break;
     }
 
-    HAL_Delay(duration_ms - 20U);
+    HAL_Delay(duration_ms - 20U);// PWMがある時間
     HAL_TIM_PWM_Stop(&htim17, TIM_CHANNEL_1);
-    HAL_Delay(20U);
+    HAL_Delay(20U);              // 音の間の間隔
   }
 
   drive_init();
