@@ -71,7 +71,6 @@ static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
 static volatile DriveControlMode control_motor_mode = CONTROL_CURRENT_PI;
 static const Motor_type POLE_PAIRS = KV140_N5065;   // ローター上のN極・S極の組の数。
-static uint8_t speed_pwm_paused = 0U;
 
 volatile float motor_speed;
 float motor_p;
@@ -372,11 +371,6 @@ static void update_openloop(float voltage)
         motor_speed = filtered_speed;
     }
 
-    if (speed_pwm_paused && motor_speed_target == 0.0f) {
-      measure_current();
-      return;
-    }
-
     /* モーターに対して、マイコンが直接変えられるのは PWMでかける電圧であり、それを速度差か、電流値の差で計算している */
     float vd;
     float vq;
@@ -457,15 +451,6 @@ static void update_openloop(float voltage)
 
     float offset = 0.5f;
     set_pwm(u + offset, v + offset, w + offset);  // 0.5を基準としてPWMの出力に
-
-    if (speed_pwm_paused && motor_speed_target != 0.0f) {
-      // エンコーダーの確認と、新しいPWM指令の計算を終えてから出力を許可する。
-      measure_current();
-      if (!overcurrent_fault) {
-        __HAL_TIM_MOE_ENABLE(&htim1);  // 設定済みのPWMチャネルから、再び波形を出せるように
-        speed_pwm_paused = 0U;
-      }
-    }
 
 }
 
@@ -562,34 +547,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
           if (motor_now_speed_target < motor_speed_target) {
             motor_now_speed_target = motor_speed_target;
           }
-        }
-
-        if (motor_speed_target == 0.0f && motor_now_speed_target == 0.0f && (speed_pwm_paused || fabsf(motor_speed) < 10.0f)) {
-          if (!speed_pwm_paused) {
-            __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);  // モーター用のPWM出力 CH1〜CH3 と CH1N〜CH3N をまとめて停止
-            set_pwm(0.5f, 0.5f, 0.5f);
-            speed_pwm_paused = 1U;
-
-            // 次に発進するときに、停止前のPID出力を引き継がない。
-            motor_different_sum = 0.0f;
-            motor_low_pass_different_sum = 0.0f;
-            motor_last_difference = 0.0f;
-            motor_last_last_difference = 0.0f;
-            motor_last_input = 0.0f;
-            motor_low_pass_derivative = 0.0f;
-
-            motor_current_d_target = 0.0f;
-            motor_current_p_target = 0.0f;
-            motor_current_d_different_sum = 0.0f;
-            motor_current_d_low_pass_different_sum = 0.0f;
-            motor_current_d_last_difference = 0.0f;
-            motor_current_p_different_sum = 0.0f;
-            motor_current_p_low_pass_different_sum = 0.0f;
-            motor_current_p_last_difference = 0.0f;
-          }
-
-          update_openloop(0.0f);  // 停止中もエンコーダーと速度を更新する
-          return;
         }
 
         float voltage_out = 0.0f;  // ← スコープを外に出す
