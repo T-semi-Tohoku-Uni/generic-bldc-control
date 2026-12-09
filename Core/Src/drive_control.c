@@ -897,17 +897,35 @@ void drive_init(void)
 
 static void poll_driver_faults(void)
 {
-    static uint32_t fault_check_cnt = 0;
-    if (++fault_check_cnt >= 5) {   // 200 ms間隔に近い呼び出し5回で約1秒。
-        fault_check_cnt = 0;
-        uint8_t st = stspin_clear_faults();  // stspin_clear_faultsが返す解除する前に読んだ状態を確認
-        if (st & 0x04) {                     // ビット2のエラー VDS保護が作動
-            printf("VDS protection tripped! cleared.\r\n");
-        }
-        if (st & 0x08) {                     // ビット3のエラー	STSPINの内部レジスタが初期状態に戻った記録
-            printf("Device RESET detected! cleared.\r\n");
-        }
+  static uint32_t fault_check_cnt = 0;
+  if (++fault_check_cnt >= 5) {   // 200 ms間隔に近い呼び出し5回で約1秒。
+    uint8_t status = 0U;
+    const HAL_StatusTypeDef result = stspin_read_reg(0x80U, &status); // レジスタの0x80の値をstatusに入れる
+
+    /* result が HAL_OK で status が 0x84 なら、読み取りには成功 */
+    if (result != HAL_OK) {
+      printf("STSPIN STATUS read failed: %d\r\n", (int)result);
+      return;
     }
+
+    // 0x80の内容別エラー
+    // 0	0x01	ゲート駆動電源の低電圧
+    // 1	0x02	過熱による停止
+    // 2	0x04	VDS保護の作動
+    // 3	0x08	ドライバがリセットされた
+    if ((status & 0x0FU) != 0U && drive_state != DRIVE_CAN_STOP) {
+      const uint32_t saved_primask = __get_PRIMASK(); // 割り込み設定を保存
+      __disable_irq();                                // 割り込みを一時的に止める                             
+
+      drive_state = DRIVE_CAN_STOP;
+      __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);  // TIM1のPWM出力をまとめて止める命令
+
+      __set_PRIMASK(saved_primask);           // 割り込み設定を元に戻す
+
+      motor_emergency_stop();
+      printf("STSPIN fault latched: STATUS=0x%02X\r\n", (unsigned int)status);
+    }
+  }
 }
 
 void drive_report(void)
