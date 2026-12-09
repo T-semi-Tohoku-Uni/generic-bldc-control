@@ -33,7 +33,7 @@ extern TIM_HandleTypeDef htim3;
 #define SPEED_PI_KP 0.025f         // A/rpm
 #define SPEED_PI_KI 0.120f         // A/(rpm・s)
 #define IQ_LIMIT_A  40.0f          // Iq指令上限 [A]
-#define MOTOR_4114_VOLTAGE_LIMIT  0.165f  // 4114の正規化電圧指令上限
+#define MOTOR_4114_VOLTAGE_LIMIT  0.22f  // 4114の正規化電圧指令上限
 #define MOTOR_4114_ANGLE_KP       200.0f  // 4114の角度誤差1 radあたりの速度指令 [rpm]
 
 #define ANGLE_KP_RPM_PER_RAD   250.00f    // 角度誤差1 radあたりの速度指令 [rpm]
@@ -65,7 +65,7 @@ typedef enum {
 /* 実際に接続する基板に合わせて選ぶ */
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
-static const DriveCommandSource drive_command_source = DRIVE_COMMAND_CAN;
+static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
 static const DriveControlMode local_control_mode = CONTROL_CURRENT_PI;
 static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
@@ -407,7 +407,7 @@ static void update_openloop(float voltage)
         }
 
         /* 電圧指令上限 */
-        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT  : 0.30f;
+        const float voltage_limit = POLE_PAIRS == KV320_4144 ? MOTOR_4114_VOLTAGE_LIMIT  : 0.40f;
 
         measure_current();
         if (overcurrent_fault) {
@@ -525,25 +525,25 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         if (motor_speed_target == 0.0f) {
           /* ドリフト防止 */
           if (motor_now_speed_target < motor_speed_target) {
-            motor_now_speed_target += 0.05f;
+            motor_now_speed_target += 0.20f;
             if (motor_now_speed_target > motor_speed_target) {
               motor_now_speed_target = motor_speed_target;
             }
           }
           if (motor_now_speed_target > motor_speed_target) {
-            motor_now_speed_target -= 0.05f;
+            motor_now_speed_target -= 0.20f;
             if (motor_now_speed_target < motor_speed_target) {
               motor_now_speed_target = motor_speed_target;
             }
           }
         }
         else if (motor_now_speed_target < motor_speed_target) {
-          motor_now_speed_target += 0.03f;
+          motor_now_speed_target += 0.20f;
           if (motor_now_speed_target > motor_speed_target) {
             motor_now_speed_target = motor_speed_target;
           }
         } else if (motor_now_speed_target > motor_speed_target) {
-          motor_now_speed_target -= 0.03f;
+          motor_now_speed_target -= 0.20f;
           if (motor_now_speed_target < motor_speed_target) {
             motor_now_speed_target = motor_speed_target;
           }
