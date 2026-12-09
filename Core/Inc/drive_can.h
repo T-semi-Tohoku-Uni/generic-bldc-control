@@ -5,5 +5,6 @@
 
 void FDCAN1_ConfigFilterAndStart(void);
 void drive_can_button_task(void);
+uint32_t drive_can_get_id(void);
 
 #endif

@@ -1,6 +1,7 @@
 #include "drive_control.h"
 #include "drive_hardware.h"
 #include "drive_pid.h"
+#include "drive_can.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -65,7 +66,7 @@ typedef enum {
 /* 実際に接続する基板に合わせて選ぶ */
 static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
-static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
+static const DriveCommandSource drive_command_source = DRIVE_COMMAND_CAN;
 static const DriveControlMode local_control_mode = CONTROL_CURRENT_PI;
 static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
@@ -538,12 +539,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
           }
         }
         else if (motor_now_speed_target < motor_speed_target) {
-          motor_now_speed_target += 0.20f;
+          motor_now_speed_target += 0.12f;
           if (motor_now_speed_target > motor_speed_target) {
             motor_now_speed_target = motor_speed_target;
           }
         } else if (motor_now_speed_target > motor_speed_target) {
-          motor_now_speed_target -= 0.20f;
+          motor_now_speed_target -= 0.12f;
           if (motor_now_speed_target < motor_speed_target) {
             motor_now_speed_target = motor_speed_target;
           }
@@ -810,6 +811,22 @@ void drive_init(void)
   }
 
   printf("board mode: %s\r\n", motor_board_mode == DRIVE_BOARD_V3 ? "V3" : "LEGACY");
+
+  const uint32_t can_id = drive_can_get_id();
+  uint32_t align_wait_ms = 0U;
+
+  switch (can_id) {
+    case 0x302U:
+        align_wait_ms = 1000U;
+        break;
+    case 0x303U:
+        align_wait_ms = 2000U;
+        break;
+    default:  // 0x301
+        break;
+  }
+
+  HAL_Delay(align_wait_ms);
 
   if (motor_board_mode == DRIVE_BOARD_V3) {
     // TIM1でADCの測定を駆動する。ここではPWMチャンネル出力を許可しない。

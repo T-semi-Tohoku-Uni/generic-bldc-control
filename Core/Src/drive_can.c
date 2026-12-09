@@ -26,6 +26,7 @@ static uint32_t load_can_id(void);
 static HAL_StatusTypeDef save_can_id(uint32_t id);
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin);
 void drive_can_button_task(void);
+uint32_t drive_can_get_id(void);
 
 static uint32_t load_can_id(void)
 {
@@ -39,6 +40,11 @@ static uint32_t load_can_id(void)
     }
 
     return DRIVE_CAN_ID_FIRST;
+}
+
+uint32_t drive_can_get_id(void)
+{
+    return drive_can_id;
 }
 
 static HAL_StatusTypeDef save_can_id(uint32_t id)
