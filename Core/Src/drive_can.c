@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define DRIVE_CAN_ID_FIRST  0x301u
-#define DRIVE_CAN_ID_LAST   0x303u
+#define DRIVE_CAN_ID_LAST   0x304u    //nhkのBR追加により4つのモーターが必要になる時があるので0x303から0x304に変更
 #define DRIVE_CAN_ID_FLASH  0x0801F000u
 #define DRIVE_CAN_ID_MAGIC  0x43414E49u
 #define USER_SW_DEBOUNCE_MS 50u
