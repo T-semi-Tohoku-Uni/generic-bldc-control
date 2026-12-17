@@ -68,7 +68,7 @@ static const DriveBoardMode motor_board_mode = DRIVE_BOARD_V3;
 /* CANは受信した目標rpmと方式を使う。LOCALは次の2つの設定を使う。 */
 static const DriveCommandSource drive_command_source = DRIVE_COMMAND_LOCAL;
 static const DriveControlMode local_control_mode = CONTROL_CURRENT_PI;
-static const float local_speed_target_rpm = 2000.0f;
+static const float local_speed_target_rpm = 200.0f;
 static const float local_angle_target_deg = 10.0f;
 static volatile DriveControlMode control_motor_mode = CONTROL_CURRENT_PI;
 static const Motor_type POLE_PAIRS = KV320_4144;   // ローター上のN極・S極の組の数。
@@ -174,6 +174,47 @@ static volatile uint32_t adc_u_max = 0U;
 static volatile uint32_t adc_w_min = 4095U;
 static volatile uint32_t adc_w_max = 0U;
 
+/* PC2の100 kΩ / 10 kΩ分圧を使う基板向け。 */
+#define VBUS_DIVIDER_GAIN 11U
+#define VBUS_WINDOW_MS 10U
+
+static volatile struct {
+    uint32_t raw_min;
+    uint32_t raw_max;
+    uint32_t vref_raw;
+    uint32_t end_ms;
+    uint32_t samples;
+} vbus_window;
+
+static void vbus_record_sample(uint32_t raw, uint32_t vref_raw)
+{
+    static uint32_t started_ms;
+    static uint32_t samples;
+    static uint32_t raw_min;
+    static uint32_t raw_max;
+    if (vref_raw == 0U) {
+        return;
+    }
+
+    const uint32_t now = HAL_GetTick();
+    if (samples != 0U && now - started_ms >= VBUS_WINDOW_MS) {
+        vbus_window.raw_min = raw_min;
+        vbus_window.raw_max = raw_max;
+        vbus_window.vref_raw = vref_raw;
+        vbus_window.end_ms = now;
+        vbus_window.samples = samples;
+        samples = 0U;
+    }
+    if (samples == 0U) {
+        started_ms = now;
+        raw_min = raw;
+        raw_max = raw;
+    }
+    if (raw < raw_min) raw_min = raw;
+    if (raw > raw_max) raw_max = raw;
+    ++samples;
+}
+
 
 /* ADCが測った値をそのまま記録して、最小値と最大値を更新する関数 */
 void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
@@ -194,6 +235,9 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     if (u > adc_u_max) adc_u_max = u;
     if (w < adc_w_min) adc_w_min = w;
     if (w > adc_w_max) adc_w_max = w;
+
+    vbus_record_sample(HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_4),
+                       HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_3));
 }
 
 static void set_pwm(float ua, float ub, float uc)
@@ -938,11 +982,41 @@ static void drive_report_wait_ms(uint32_t wait_ms)
 
         if (now_ms - last_feedback_ms >= 10U) {
             last_feedback_ms = now_ms;
-            (void)drive_can_send_feedback(motor_speed, motor_current_p);
+            (void)drive_can_send_feedback();
         }
 
         HAL_Delay(1U);
     }
+}
+
+static void report_vbus(void)
+{
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t raw_min = vbus_window.raw_min;
+    const uint32_t raw_max = vbus_window.raw_max;
+    const uint32_t vref_raw = vbus_window.vref_raw;
+    const uint32_t end_ms = vbus_window.end_ms;
+    const uint32_t samples = vbus_window.samples;
+    __set_PRIMASK(mask);
+
+    if (samples == 0U || HAL_GetTick() - end_ms >= 3U * VBUS_WINDOW_MS) {
+        printf("Vbus: no fresh ADC window\r\n");
+        return;
+    }
+
+    const uint32_t vref_mv =
+        __HAL_ADC_CALC_VREFANALOG_VOLTAGE(vref_raw, ADC_RESOLUTION_12B);
+    const uint32_t min_mv = (uint32_t)
+        (((uint64_t)raw_min * vref_mv * VBUS_DIVIDER_GAIN + 2047U) / 4095U);
+    const uint32_t max_mv = (uint32_t)
+        (((uint64_t)raw_max * vref_mv * VBUS_DIVIDER_GAIN + 2047U) / 4095U);
+
+    printf("Vbus min=%lu max=%lu mV raw=%lu..%lu Vref=%lu mV n=%lu%s\r\n",
+           (unsigned long)min_mv, (unsigned long)max_mv,
+           (unsigned long)raw_min, (unsigned long)raw_max,
+           (unsigned long)vref_mv, (unsigned long)samples,
+           raw_max == 4095U ? " ADC saturated" : "");
 }
 
 void drive_report(void)
@@ -973,6 +1047,7 @@ void drive_report(void)
        (unsigned long)adc_done_count,
        (unsigned long)adc_observed_u,
        (unsigned long)adc_observed_w);
+  report_vbus();
   printf("DQ speed=%d rpm Id=%ld mA Iq=%ld mA\r\n",
        (int)motor_speed,
        (long)(motor_current_d * 1000.0f),

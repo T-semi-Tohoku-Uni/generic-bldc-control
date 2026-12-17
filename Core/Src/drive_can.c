@@ -47,20 +47,7 @@ uint32_t drive_can_get_id(void)
     return drive_can_id;
 }
 
-static void put_feedback_i16_le(uint8_t *data, float value)
-{
-    if (!isfinite(value)) {
-        value = 0.0f;
-    }
-
-    value = fmaxf(-32768.0f, fminf(32767.0f, value));       // int16_t に入る −32768〜32767 に収める
-    const uint16_t bits = (uint16_t)(int16_t)lroundf(value);// lroundf(value) で最も近い整数に (int16_t) で正負を表せる16ビット整数に (uint16_t) で、上位・下位のバイトを取り出しやすい形に
-
-    data[0] = (uint8_t)bits;
-    data[1] = (uint8_t)(bits >> 8);
-}
-
-HAL_StatusTypeDef drive_can_send_feedback(float speed_rpm, float iq_a)
+HAL_StatusTypeDef drive_can_send_feedback(void)
 {
     if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
         return HAL_BUSY;  // 送信キューが満杯なら、次の周期に最新値を送る
@@ -68,9 +55,7 @@ HAL_StatusTypeDef drive_can_send_feedback(float speed_rpm, float iq_a)
 
     uint8_t data[8] = {0};
 
-    // data[0..3] はVbus最大・最小
-    put_feedback_i16_le(&data[4], speed_rpm);     // speed_rpmを4と5
-    put_feedback_i16_le(&data[6], iq_a * 100.0f); // iqを100倍したものを6と7に
+    // data[0..3] はVbus用。計測を追加するまでは0を送る。
 
     FDCAN_TxHeaderTypeDef header = {
         .Identifier = drive_can_get_id() + 0x10U,
