@@ -928,6 +928,23 @@ static void poll_driver_faults(void)
   }
 }
 
+static void drive_report_wait_ms(uint32_t wait_ms)
+{
+    static uint32_t last_feedback_ms;
+    const uint32_t started_ms = HAL_GetTick();
+
+    while (HAL_GetTick() - started_ms < wait_ms) {
+        const uint32_t now_ms = HAL_GetTick();
+
+        if (now_ms - last_feedback_ms >= 10U) {
+            last_feedback_ms = now_ms;
+            (void)drive_can_send_feedback(motor_speed, motor_current_p);
+        }
+
+        HAL_Delay(1U);
+    }
+}
+
 void drive_report(void)
 {
   static bool encoder_fault_reported = false;
@@ -939,7 +956,7 @@ void drive_report(void)
   poll_driver_faults();
 
   fflush(stdout);
-  HAL_Delay(200);
+  drive_report_wait_ms(200U);
 
   /* 速度だけを表示する診断例
    * printf("speed=%d rpm, target=%d rpm\r\n",
@@ -950,7 +967,7 @@ void drive_report(void)
    */
   printf("spd=%d I_U=%d I_V=%d I_W=%d\n", (int)motor_speed, (int)(current_u * 1000000), (int)(current_v * 1000000), (int)(current_w * 1000000));  // μA単位
   fflush(stdout);
-  HAL_Delay(200);
+  drive_report_wait_ms(200U);
   poll_driver_faults();
   printf("ADC done=%lu U_raw=%lu W_raw=%lu\r\n",
        (unsigned long)adc_done_count,

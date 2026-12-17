@@ -47,6 +47,46 @@ uint32_t drive_can_get_id(void)
     return drive_can_id;
 }
 
+static void put_feedback_i16_le(uint8_t *data, float value)
+{
+    if (!isfinite(value)) {
+        value = 0.0f;
+    }
+
+    value = fmaxf(-32768.0f, fminf(32767.0f, value));       // int16_t に入る −32768〜32767 に収める
+    const uint16_t bits = (uint16_t)(int16_t)lroundf(value);// lroundf(value) で最も近い整数に (int16_t) で正負を表せる16ビット整数に (uint16_t) で、上位・下位のバイトを取り出しやすい形に
+
+    data[0] = (uint8_t)bits;
+    data[1] = (uint8_t)(bits >> 8);
+}
+
+HAL_StatusTypeDef drive_can_send_feedback(float speed_rpm, float iq_a)
+{
+    if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U) {
+        return HAL_BUSY;  // 送信キューが満杯なら、次の周期に最新値を送る
+    }
+
+    uint8_t data[8] = {0};
+
+    // data[0..3] はVbus最大・最小
+    put_feedback_i16_le(&data[4], speed_rpm);     // speed_rpmを4と5
+    put_feedback_i16_le(&data[6], iq_a * 100.0f); // iqを100倍したものを6と7に
+
+    FDCAN_TxHeaderTypeDef header = {
+        .Identifier = drive_can_get_id() + 0x10U,
+        .IdType = FDCAN_STANDARD_ID,              
+        .TxFrameType = FDCAN_DATA_FRAME,          // 実測値を載せたデータフレーム
+        .DataLength = FDCAN_DLC_BYTES_8,          // ペイロードの長さを8バイトに
+        .ErrorStateIndicator = FDCAN_ESI_ACTIVE,  // ESIは、送信ノードのCANエラー状態を表すCAN FD用の項目
+        .BitRateSwitch = FDCAN_BRS_OFF,           // データ部分だけ通信速度を上げる切り替えを使わない
+        .FDFormat = FDCAN_CLASSIC_CAN,
+        .TxEventFifoControl = FDCAN_NO_TX_EVENTS, // 送信イベントを平ドラ内部の Tx Event FIFO に記録しない
+        .MessageMarker = 0U,                      // Tx Event FIFOの記録と元の送信を対応づける番号 このコードではイベントを記録しないため 0
+    };
+
+    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data);
+}
+
 static HAL_StatusTypeDef save_can_id(uint32_t id)
 {
     /* 64ビットの record の上半分に目印、下半分にCAN IDを挿入 */
