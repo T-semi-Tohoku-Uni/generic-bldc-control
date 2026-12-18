@@ -140,9 +140,18 @@ static HAL_StatusTypeDef spi_transfer_16(uint16_t tx, uint16_t *rx, uint32_t tim
     return status;
 }
 
-static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left)
+#define SPI_TRANSFER_POLL_LIMIT 4096U
+#define SPI_TRANSFER_TIMEOUT_US 25U
+#define SPI_TRANSFER_ERROR_FLAGS (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE)
+
+static uint32_t spi_saved_cr1;
+static uint32_t spi_saved_cr2;
+static uint32_t spi_timeout_cycles;
+
+static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left,
+                             uint32_t started)
 {
-    while (*left != 0U) {
+    while (*left != 0U && (uint32_t)(DWT->CYCCNT - started) < spi_timeout_cycles) {
         --(*left);
         if ((SPI1->SR & mask) == expected) {
             return true;
@@ -153,21 +162,19 @@ static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left)
 
 static HAL_StatusTypeDef spi_transfer_16_bounded(uint16_t tx, uint16_t *rx)
 {
-    static bool failed;
-    if (failed) {
-        return HAL_ERROR;
-    }
-
-    uint32_t left = 256U;
+    uint32_t left = SPI_TRANSFER_POLL_LIMIT;
+    const uint32_t started = DWT->CYCCNT;
     HAL_StatusTypeDef status = HAL_TIMEOUT;
     const uint32_t idle_mask = SPI_SR_TXE | SPI_SR_BSY;
-    const uint32_t error_mask = SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE;
 
     CLEAR_BIT(SPI1->CR2, SPI_CR2_FRXTH);
     SET_BIT(SPI1->CR1, SPI_CR1_SPE);
 
-    if (!spi_wait_bounded(idle_mask, SPI_SR_TXE, &left) ||
-        (SPI1->SR & (SPI_SR_RXNE | error_mask)) != 0U) {
+    if (!spi_wait_bounded(idle_mask, SPI_SR_TXE, &left, started)) {
+        goto finish;
+    }
+    if ((SPI1->SR & (SPI_SR_FRLVL | SPI_TRANSFER_ERROR_FLAGS)) != 0U) {
+        status = HAL_ERROR;
         goto finish;
     }
 
@@ -175,15 +182,18 @@ static HAL_StatusTypeDef spi_transfer_16_bounded(uint16_t tx, uint16_t *rx)
     for (unsigned int i = 0; i < 80U; ++i) __NOP();
 
     *(__IO uint16_t *)&SPI1->DR = tx;
-    if (!spi_wait_bounded(SPI_SR_RXNE, SPI_SR_RXNE, &left)) {
+    if (!spi_wait_bounded(SPI_SR_RXNE, SPI_SR_RXNE, &left, started)) {
         goto finish;
     }
 
     const uint16_t received = *(__IO uint16_t *)&SPI1->DR;
-    if (spi_wait_bounded(idle_mask, SPI_SR_TXE, &left) &&
-        (SPI1->SR & error_mask) == 0U) {
-        *rx = received;
-        status = HAL_OK;
+    if (spi_wait_bounded(idle_mask, SPI_SR_TXE, &left, started)) {
+        if ((SPI1->SR & SPI_TRANSFER_ERROR_FLAGS) == 0U) {
+            *rx = received;
+            status = HAL_OK;
+        } else {
+            status = HAL_ERROR;
+        }
     }
 
 finish:
@@ -192,7 +202,17 @@ finish:
     for (unsigned int i = 0; i < 80U; ++i) __NOP();
 
     if (status != HAL_OK) {
-        failed = true;
+        /* DR, SRの順に読んでOVRを解除する。 */
+        (void)*(__IO uint16_t *)&SPI1->DR;
+        const uint32_t remaining_flags = SPI1->SR;
+        if ((remaining_flags & (SPI_SR_BSY | SPI_SR_FRLVL | SPI_SR_FTLVL |
+                                SPI_TRANSFER_ERROR_FLAGS)) != 0U) {
+            /* 転送やFIFOが残っている場合はSPI1だけを初期状態に戻す。 */
+            __HAL_RCC_SPI1_FORCE_RESET();
+            __HAL_RCC_SPI1_RELEASE_RESET();
+            SPI1->CR1 = spi_saved_cr1;
+            SPI1->CR2 = spi_saved_cr2;
+        }
         hspi1.ErrorCode = HAL_SPI_ERROR_FLAG;
     }
     return status;
@@ -316,6 +336,14 @@ bool as5047p_startup_check(void)
     HAL_GPIO_Init(GPIOB, &mosi);
 
     as5047p_reply_clock_command = three_wire ? AS5047P_READ_ANGLE : AS5047P_READ_NOP;
+
+    /* 割り込み中も進むDWTを使い、SPI1復旧用に初期設定を保存する。 */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    spi_timeout_cycles = (SystemCoreClock / 1000000U) * SPI_TRANSFER_TIMEOUT_US;
+    spi_saved_cr1 = SPI1->CR1 & ~SPI_CR1_SPE;
+    spi_saved_cr2 = SPI1->CR2 & ~SPI_CR2_FRXTH;
+
     return three_wire ? as5047p_check_3_wire() : as5047p_check_4_wire();
 }
 
