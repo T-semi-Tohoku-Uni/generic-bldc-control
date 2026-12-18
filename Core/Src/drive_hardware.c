@@ -12,7 +12,7 @@ typedef enum {
 } As5047pWiring;
 
 /* 起動時にこの値を読む。切り替えは再起動時のみ。デバッグ中はmain()停止中に設定できる。 */
-static volatile As5047pWiring as5047p_wiring = AS5047P_4_WIRE;
+static volatile As5047pWiring as5047p_wiring = AS5047P_3_WIRE;
 
 #define AS5047P_READ_ANGLE 0xFFFFU
 #define AS5047P_READ_NOP   0xC000U
@@ -137,6 +137,64 @@ static HAL_StatusTypeDef spi_transfer_16(uint16_t tx, uint16_t *rx, uint32_t tim
     HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(
         &hspi1, (const uint8_t *)&tx, (uint8_t *)rx, 1U, timeout);
     HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_SET);
+    return status;
+}
+
+static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left)
+{
+    while (*left != 0U) {
+        --(*left);
+        if ((SPI1->SR & mask) == expected) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static HAL_StatusTypeDef spi_transfer_16_bounded(uint16_t tx, uint16_t *rx)
+{
+    static bool failed;
+    if (failed) {
+        return HAL_ERROR;
+    }
+
+    uint32_t left = 256U;
+    HAL_StatusTypeDef status = HAL_TIMEOUT;
+    const uint32_t idle_mask = SPI_SR_TXE | SPI_SR_BSY;
+    const uint32_t error_mask = SPI_SR_OVR | SPI_SR_MODF | SPI_SR_FRE;
+
+    CLEAR_BIT(SPI1->CR2, SPI_CR2_FRXTH);
+    SET_BIT(SPI1->CR1, SPI_CR1_SPE);
+
+    if (!spi_wait_bounded(idle_mask, SPI_SR_TXE, &left) ||
+        (SPI1->SR & (SPI_SR_RXNE | error_mask)) != 0U) {
+        goto finish;
+    }
+
+    HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_RESET);
+    for (unsigned int i = 0; i < 80U; ++i) __NOP();
+
+    *(__IO uint16_t *)&SPI1->DR = tx;
+    if (!spi_wait_bounded(SPI_SR_RXNE, SPI_SR_RXNE, &left)) {
+        goto finish;
+    }
+
+    const uint16_t received = *(__IO uint16_t *)&SPI1->DR;
+    if (spi_wait_bounded(idle_mask, SPI_SR_TXE, &left) &&
+        (SPI1->SR & error_mask) == 0U) {
+        *rx = received;
+        status = HAL_OK;
+    }
+
+finish:
+    for (unsigned int i = 0; i < 80U; ++i) __NOP();
+    HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_SET);
+    for (unsigned int i = 0; i < 80U; ++i) __NOP();
+
+    if (status != HAL_OK) {
+        failed = true;
+        hspi1.ErrorCode = HAL_SPI_ERROR_FLAG;
+    }
     return status;
 }
 
@@ -266,12 +324,10 @@ uint16_t as5047p_read_angle_checked(uint8_t *fault_out)
     uint16_t request_rx = 0U;
     uint16_t frame = 0U;
     // 角度を要求し、次の16bitフレームで角度の応答を受け取る。
-    HAL_StatusTypeDef request = spi_transfer_16(AS5047P_READ_ANGLE, &request_rx, HAL_MAX_DELAY);
-    uint32_t spi_error = request == HAL_OK ? 0U : HAL_SPI_GetError(&hspi1);
-    HAL_StatusTypeDef response = spi_transfer_16(as5047p_reply_clock_command, &frame, HAL_MAX_DELAY);
-    if (response != HAL_OK) {
-        spi_error |= HAL_SPI_GetError(&hspi1);
-    }
+    const HAL_StatusTypeDef request =
+    spi_transfer_16_bounded(AS5047P_READ_ANGLE, &request_rx);
+    const HAL_StatusTypeDef response = request == HAL_OK ? spi_transfer_16_bounded(as5047p_reply_clock_command, &frame) : request;
+    const uint32_t spi_error = (request != HAL_OK || response != HAL_OK) ? HAL_SPI_ERROR_FLAG : 0U;
 
     bool spi_bad = request != HAL_OK || response != HAL_OK;
     bool parity_bad = !spi_bad && as5047p_parity_bad(frame);

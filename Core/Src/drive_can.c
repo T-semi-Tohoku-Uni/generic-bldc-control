@@ -219,26 +219,27 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 
     FDCAN_RxHeaderTypeDef RxHeader;
     uint8_t RxData[64];
+    
+    for (unsigned int n = 0U; n < 8U && HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U; ++n) {    /* 受信キューから1件取り出す*/
+      if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) != HAL_OK)
+      {
+        break;
+      }
 
-    /* 受信キューから1件取り出す*/
-    if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) != HAL_OK)
-    {
-        return;
+      /* この基板向けのClassic CAN速度指令か確認する。 設定1つ1つ確認 */
+      if (RxHeader.IdType != FDCAN_STANDARD_ID || RxHeader.Identifier != drive_can_id || RxHeader.RxFrameType != FDCAN_DATA_FRAME || RxHeader.FDFormat != FDCAN_CLASSIC_CAN || RxHeader.BitRateSwitch != FDCAN_BRS_OFF || RxHeader.DataLength != FDCAN_DLC_BYTES_8) {
+        continue;
+      }
+
+      can_motor_cmd_t cmd;
+      memcpy(&cmd, RxData, sizeof(cmd));  // 受信したバイト列を cmd にコピー 受信した8バイトを指令フィールドとして参照する。
+
+      /* 受信値が正しいものであるかを確認 isfinite() で NaN や無限大を弾く max_speed以下か */
+      if (!isfinite(cmd.speed_target) || fabsf(cmd.speed_target) > DRIVE_MAX_RPM || cmd.pid_mode > 1U || cmd.control_motor_mode > 1U) {
+        continue;
+      }
+
+      /* 各平ドラは自基板のIDで届いた指令を、接続された1台のモーターに渡す。 */
+      drive_accept_can_command(cmd.speed_target, cmd.pid_mode, cmd.control_motor_mode);
     }
-
-    /* この基板向けのClassic CAN速度指令か確認する。 設定1つ1つ確認 */
-    if (RxHeader.IdType != FDCAN_STANDARD_ID || RxHeader.Identifier != drive_can_id || RxHeader.RxFrameType != FDCAN_DATA_FRAME || RxHeader.FDFormat != FDCAN_CLASSIC_CAN || RxHeader.BitRateSwitch != FDCAN_BRS_OFF || RxHeader.DataLength != FDCAN_DLC_BYTES_8) {
-        return;
-    }
-
-    can_motor_cmd_t cmd;
-    memcpy(&cmd, RxData, sizeof(cmd));  // 受信したバイト列を cmd にコピー 受信した8バイトを指令フィールドとして参照する。
-
-    /* 受信値が正しいものであるかを確認 isfinite() で NaN や無限大を弾く max_speed以下か */
-    if (!isfinite(cmd.speed_target) || fabsf(cmd.speed_target) > DRIVE_MAX_RPM || cmd.pid_mode > 1U || cmd.control_motor_mode > 1U) {
-      return;
-    }
-
-    /* 各平ドラは自基板のIDで届いた指令を、接続された1台のモーターに渡す。 */
-    drive_accept_can_command(cmd.speed_target, cmd.pid_mode, cmd.control_motor_mode);
 }
