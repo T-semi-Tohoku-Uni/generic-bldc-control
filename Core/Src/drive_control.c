@@ -652,9 +652,17 @@ static void initialize_motor_variables(void)
   }
   if (pid_mode == 1) {
     if(control_motor_mode == CONTROL_VOLTAGE){
-      motor_p=1.0;
-      motor_i=0.05;
-      motor_d=0.0;
+      if (POLE_PAIRS == KV320_4144) {
+        // 4114-11 (KV320) speed_pid gains.
+        motor_p = 14.0f;
+        motor_i = 15.0f;
+        motor_d = 0.0f;
+      } else {
+        // N5065 (KV140) speed_pid gains.
+        motor_p = 1.0f;
+        motor_i = 0.05f;
+        motor_d = 0.0f;
+      }
     }
   }
   motor_now_speed_target = 0.0;
