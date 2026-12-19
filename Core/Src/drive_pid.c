@@ -44,7 +44,7 @@ float locate_pid( volatile float output, float target, float p, float i, float d
 }
 
 /* 速度型PID。今回の出力の増減量を、前回の出力に足す。 */
-float speed_pid( volatile float output, float target, float p, float i, float d, volatile float *low_pass_different_sum, volatile float *last_difference, volatile float *last_last_difference, volatile float last_input, volatile float *low_pass_derivative, int cutoff)
+float speed_pid( volatile float output, float target, float p, float i, float d, volatile float *output_remainder, volatile float *last_difference, volatile float *last_last_difference, volatile float last_input, volatile float *low_pass_derivative, int cutoff)
 {
   float input;
   float difference;
@@ -61,14 +61,21 @@ float speed_pid( volatile float output, float target, float p, float i, float d,
     *low_pass_derivative = -1000.0;
   }
 
-  input = p * (difference - *last_difference) + i * (difference * DRIVE_CONTROL_PERIOD_S) + d * *low_pass_derivative / DRIVE_CONTROL_PERIOD_S;
-  input += last_input;
+  const float delta = p * (difference - *last_difference) +
+      i * (difference * DRIVE_CONTROL_PERIOD_S) +
+      d * *low_pass_derivative / DRIVE_CONTROL_PERIOD_S;
+  const float adjusted_delta = delta + *output_remainder;
+  input = last_input + adjusted_delta;
 
-  if (input >= 16384) {
-    input = 16384;
-  }
-  if (input <= -16384) {
-    input = -16384;
+  if (input >= 16384.0f) {
+    input = 16384.0f;
+    *output_remainder = 0.0f;
+  } else if (input <= -16384.0f) {
+    input = -16384.0f;
+    *output_remainder = 0.0f;
+  } else {
+    /* floatへの丸めで出力に反映されなかった増分を次回に持ち越す。 */
+    *output_remainder = adjusted_delta - (input - last_input);
   }
 
   *last_last_difference = *last_difference;

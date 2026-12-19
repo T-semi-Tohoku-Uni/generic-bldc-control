@@ -117,7 +117,7 @@ int main(void)
 
   /* MCU Configuration--------------------------------------------------------*/
 
-  
+
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
 
@@ -167,12 +167,12 @@ int main(void)
     NOTE_A6 = 1760   // ラ
   };
 
-  // 16分音符1個分を 170 msに設定
+  // 16分音符1個分を 120msに設定
   const uint32_t sixteenth_note_ms = 120U;
 
   // 1組は周波数 [Hz]、16分音符の個数
   static const struct {
-    uint16_t frequency_hz; // 音程 NOTE_C6なら1047 Hzです。
+    uint16_t frequency_hz; // 音程 NOTE_C6なら1047 Hz
     uint8_t length;        // 16分音符の個数 1なら170 ms,10なら1700 ms
   } startup_melody[] = {   // その組を再生順に並べた配列
     {NOTE_C6, 1}, {NOTE_E6, 1},

@@ -8,7 +8,7 @@ float locate_pid(
 
 float speed_pid(
     volatile float output, float target, float p, float i, float d,
-    volatile float *low_pass_different_sum, volatile float *last_difference,
+    volatile float *output_remainder, volatile float *last_difference,
     volatile float *last_last_difference, volatile float last_input,
     volatile float *low_pass_derivative, int cutoff);
 

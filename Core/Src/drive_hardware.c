@@ -12,7 +12,7 @@ typedef enum {
 } As5047pWiring;
 
 /* 起動時にこの値を読む。切り替えは再起動時のみ。デバッグ中はmain()停止中に設定できる。 */
-static volatile As5047pWiring as5047p_wiring = AS5047P_3_WIRE;
+static volatile As5047pWiring as5047p_wiring = AS5047P_4_WIRE;
 
 #define AS5047P_READ_ANGLE 0xFFFFU
 #define AS5047P_READ_NOP   0xC000U
@@ -148,8 +148,7 @@ static uint32_t spi_saved_cr1;
 static uint32_t spi_saved_cr2;
 static uint32_t spi_timeout_cycles;
 
-static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left,
-                             uint32_t started)
+static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left, uint32_t started)
 {
     while (*left != 0U && (uint32_t)(DWT->CYCCNT - started) < spi_timeout_cycles) {
         --(*left);
@@ -162,34 +161,37 @@ static bool spi_wait_bounded(uint32_t mask, uint32_t expected, uint32_t *left,
 
 static HAL_StatusTypeDef spi_transfer_16_bounded(uint16_t tx, uint16_t *rx)
 {
-    uint32_t left = SPI_TRANSFER_POLL_LIMIT;
-    const uint32_t started = DWT->CYCCNT;
-    HAL_StatusTypeDef status = HAL_TIMEOUT;
-    const uint32_t idle_mask = SPI_SR_TXE | SPI_SR_BSY;
+    uint32_t left = SPI_TRANSFER_POLL_LIMIT;           //SPIの状態を確認できる残り回数  現行コードでは 4096回
+    const uint32_t started = DWT->CYCCNT;              //転送開始時のCPUサイクルカウンタを保
+    HAL_StatusTypeDef status = HAL_TIMEOUT;            //結果の初期値をタイムアウトに
+    const uint32_t idle_mask = SPI_SR_TXE | SPI_SR_BSY;//SPIの状態レジスタから、TXE と BSY の2ビットだけを見るためのマスク
 
-    CLEAR_BIT(SPI1->CR2, SPI_CR2_FRXTH);
-    SET_BIT(SPI1->CR1, SPI_CR1_SPE);
+    CLEAR_BIT(SPI1->CR2, SPI_CR2_FRXTH);               //FIFOのしきい値を設定
+    SET_BIT(SPI1->CR1, SPI_CR1_SPE);                   //SPE を立て、SPI1を有効に
 
     if (!spi_wait_bounded(idle_mask, SPI_SR_TXE, &left, started)) {
         goto finish;
     }
+    /* FRLVL で受信FIFOに古いデータが残っていないか、SPI_TRANSFER_ERROR_FLAGS でSPIの異常フラグが立っていないかを調べる */
     if ((SPI1->SR & (SPI_SR_FRLVL | SPI_TRANSFER_ERROR_FLAGS)) != 0U) {
         status = HAL_ERROR;
         goto finish;
     }
-
+    /* エンコーダーの CSをLow にして、通信相手として選択 */
     HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_RESET);
+    /* CSをLowにしてからSPIクロックを出すまで、短い間隔を取る __NOP() は何も処理しないCPU命令。160 MHzなら80個のNOPだけで約0.5 µs*/
     for (unsigned int i = 0; i < 80U; ++i) __NOP();
 
-    *(__IO uint16_t *)&SPI1->DR = tx;
-    if (!spi_wait_bounded(SPI_SR_RXNE, SPI_SR_RXNE, &left, started)) {
+    *(__IO uint16_t *)&SPI1->DR = tx;    //PI1のデータレジスタ DR に tx を16ビット幅で書き込み
+    if (!spi_wait_bounded(SPI_SR_RXNE, SPI_SR_RXNE, &left, started)) { // 受信FIFOに読めるデータが入って RXNE = 1 になるまで待ち
         goto finish;
     }
-
+    // SPIが転送の後処理中の場合がある もう一度 TXE = 1 かつ BSY = 0 を待つ
     const uint16_t received = *(__IO uint16_t *)&SPI1->DR;
+
     if (spi_wait_bounded(idle_mask, SPI_SR_TXE, &left, started)) {
-        if ((SPI1->SR & SPI_TRANSFER_ERROR_FLAGS) == 0U) {
-            *rx = received;
+        if ((SPI1->SR & SPI_TRANSFER_ERROR_FLAGS) == 0U) { // *rx = received で呼び出し元に受信値を渡し、成功
+            *rx = received;                                // HAL_ERROR
             status = HAL_OK;
         } else {
             status = HAL_ERROR;
@@ -197,23 +199,22 @@ static HAL_StatusTypeDef spi_transfer_16_bounded(uint16_t tx, uint16_t *rx)
     }
 
 finish:
-    for (unsigned int i = 0; i < 80U; ++i) __NOP();
-    HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_SET);
-    for (unsigned int i = 0; i < 80U; ++i) __NOP();
+    for (unsigned int i = 0; i < 80U; ++i) __NOP();  // 最初のNOPループで、最後のクロックからCSをHighにするまでの間隔を取る
+    HAL_GPIO_WritePin(SPI1_SS_GPIO_Port, SPI1_SS_Pin, GPIO_PIN_SET); // GPIO_PIN_SET でCSをHighにして、エンコーダーとのフレームを終える
+    for (unsigned int i = 0; i < 80U; ++i) __NOP();  // NOPループで、次の16ビット転送を始める前にCSをHighに保つ時間を取る
 
     if (status != HAL_OK) {
         /* DR, SRの順に読んでOVRを解除する。 */
         (void)*(__IO uint16_t *)&SPI1->DR;
         const uint32_t remaining_flags = SPI1->SR;
-        if ((remaining_flags & (SPI_SR_BSY | SPI_SR_FRLVL | SPI_SR_FTLVL |
-                                SPI_TRANSFER_ERROR_FLAGS)) != 0U) {
-            /* 転送やFIFOが残っている場合はSPI1だけを初期状態に戻す。 */
+        if ((remaining_flags & (SPI_SR_BSY | SPI_SR_FRLVL | SPI_SR_FTLVL | SPI_TRANSFER_ERROR_FLAGS)) != 0U) {
+            /* 転送やFIFOが残っている場合はSPI1だけを初期状態に戻す */
             __HAL_RCC_SPI1_FORCE_RESET();
             __HAL_RCC_SPI1_RELEASE_RESET();
             SPI1->CR1 = spi_saved_cr1;
             SPI1->CR2 = spi_saved_cr2;
         }
-        hspi1.ErrorCode = HAL_SPI_ERROR_FLAG;
+        hspi1.ErrorCode = HAL_SPI_ERROR_FLAG;  // SPIのフラグ待ちに関わる異常を hspi1.ErrorCode に記録
     }
     return status;
 }
@@ -352,8 +353,7 @@ uint16_t as5047p_read_angle_checked(uint8_t *fault_out)
     uint16_t request_rx = 0U;
     uint16_t frame = 0U;
     // 角度を要求し、次の16bitフレームで角度の応答を受け取る。
-    const HAL_StatusTypeDef request =
-    spi_transfer_16_bounded(AS5047P_READ_ANGLE, &request_rx);
+    const HAL_StatusTypeDef request =spi_transfer_16_bounded(AS5047P_READ_ANGLE, &request_rx);
     const HAL_StatusTypeDef response = request == HAL_OK ? spi_transfer_16_bounded(as5047p_reply_clock_command, &frame) : request;
     const uint32_t spi_error = (request != HAL_OK || response != HAL_OK) ? HAL_SPI_ERROR_FLAG : 0U;
 

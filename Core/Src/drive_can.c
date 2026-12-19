@@ -69,7 +69,7 @@ HAL_StatusTypeDef drive_can_send_feedback(void)
         .MessageMarker = 0U,                      // Tx Event FIFOの記録と元の送信を対応づける番号 このコードではイベントを記録しないため 0
     };
 
-    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data);
+    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &header, data); // fdcan1で送信
 }
 
 static HAL_StatusTypeDef save_can_id(uint32_t id)
